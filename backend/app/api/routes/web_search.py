@@ -5,9 +5,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
 from sqlalchemy.orm import Session
 from app.core.database import SessionLocal
 from app.models.schemas import (
-    CollegeWebSearchProjectDB, CollegeWebSourceDB,
+    CollegeWebSearchProjectDB, CollegeWebSourceDB, CollegeWebSearchCacheDB,
     CreateCollegeProjectRequest, CollegeProjectResponse,
-    CollegeSourceSchema, CollegeSourceUpdate, RebuildSourcesResponse,
+    CollegeSourceSchema, CollegeSourceCreate, CollegeSourcesBulkCreate,
+    BulkAddSourcesResponse, CollegeSourceUpdate, RebuildSourcesResponse,
     CollegeChatRequest, CollegeChatResponse,
     WebSearchChatRequest, WebSearchChatResponse,
     WebSearchSourceSchema, WebSearchSourceCreate, WebSearchSourceUpdate,
@@ -19,7 +20,7 @@ from app.services.web_search.allowlist import (
 )
 from app.services.web_search.sitemap_parser import (
     ingest_college_sitemap_project, rebuild_college_project_sources,
-    extract_base_domain
+    extract_base_domain, clean_and_normalize_url, slug_to_title_and_category
 )
 from app.services.web_search.generator import (
     generate_college_web_search_answer, generate_poornima_web_search_answer
@@ -132,6 +133,210 @@ def list_project_sources(
 
     sources = query.order_by(CollegeWebSourceDB.category, CollegeWebSourceDB.title).all()
     return sources
+
+
+@router.post("/projects/{project_id}/sources", response_model=CollegeSourceSchema)
+def add_project_source(
+    project_id: str,
+    payload: CollegeSourceCreate,
+    db: Session = Depends(get_db)
+):
+    """Manually adds a single URL to a project's approved sitemap inventory."""
+    seed_poornima_allowlist(db)
+    project = db.query(CollegeWebSearchProjectDB).filter(CollegeWebSearchProjectDB.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="College project not found.")
+
+    raw_url = (payload.url or "").strip()
+    if not raw_url:
+        raise HTTPException(status_code=400, detail="URL is required.")
+    if not raw_url.startswith(("http://", "https://")):
+        raw_url = f"https://{raw_url}"
+
+    cleaned = clean_and_normalize_url(raw_url, project.base_domain)
+    if not cleaned:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid URL or domain mismatch. URL must belong to '{project.base_domain}'."
+        )
+
+    cleaned_url, source_type = cleaned
+    now = datetime.datetime.utcnow()
+
+    existing = db.query(CollegeWebSourceDB).filter(
+        CollegeWebSourceDB.project_id == project_id,
+        CollegeWebSourceDB.url == cleaned_url
+    ).first()
+
+    if existing:
+        if existing.is_enabled == 0:
+            existing.is_enabled = 1
+            if payload.title and payload.title.strip():
+                existing.title = payload.title.strip()
+            if payload.category and payload.category.strip():
+                existing.category = payload.category.strip()
+            db.commit()
+            db.refresh(existing)
+            project.active_urls = db.query(CollegeWebSourceDB).filter(
+                CollegeWebSourceDB.project_id == project_id,
+                CollegeWebSourceDB.is_enabled == 1
+            ).count()
+            project.updated_at = now
+            db.commit()
+            return existing
+        raise HTTPException(status_code=409, detail="This URL is already in the project sitemap inventory.")
+
+    inferred_title, inferred_category = slug_to_title_and_category(
+        cleaned_url,
+        getattr(project, "institute_type", "college") or "college"
+    )
+    final_title = payload.title.strip() if payload.title and payload.title.strip() else inferred_title
+    final_category = payload.category.strip() if payload.category and payload.category.strip() else inferred_category
+
+    new_source = CollegeWebSourceDB(
+        id=f"src_{uuid.uuid4().hex[:8]}",
+        project_id=project_id,
+        url=cleaned_url,
+        title=final_title,
+        category=final_category,
+        source_type=source_type,
+        is_enabled=1,
+        content_snippet=f"Manually added: {final_category}",
+        discovered_at=now
+    )
+    db.add(new_source)
+    db.commit()
+    db.refresh(new_source)
+
+    total_count = db.query(CollegeWebSourceDB).filter(CollegeWebSourceDB.project_id == project_id).count()
+    active_count = db.query(CollegeWebSourceDB).filter(
+        CollegeWebSourceDB.project_id == project_id,
+        CollegeWebSourceDB.is_enabled == 1
+    ).count()
+    project.total_urls = total_count
+    project.active_urls = active_count
+    project.updated_at = now
+
+    # Clear cached answers for this project so new queries immediately use the added URL
+    db.query(CollegeWebSearchCacheDB).filter(CollegeWebSearchCacheDB.project_id == project_id).delete()
+    db.commit()
+
+    return new_source
+
+
+@router.post("/projects/{project_id}/sources/bulk", response_model=BulkAddSourcesResponse)
+def add_project_sources_bulk(
+    project_id: str,
+    payload: CollegeSourcesBulkCreate,
+    db: Session = Depends(get_db)
+):
+    """Manually adds multiple URLs at once to a project's approved sitemap inventory."""
+    seed_poornima_allowlist(db)
+    project = db.query(CollegeWebSearchProjectDB).filter(CollegeWebSearchProjectDB.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="College project not found.")
+
+    raw_list = [u.strip() for u in (payload.urls or []) if u and u.strip()]
+    if not raw_list:
+        raise HTTPException(status_code=400, detail="Please provide at least one URL.")
+
+    existing_sources = db.query(CollegeWebSourceDB).filter(
+        CollegeWebSourceDB.project_id == project_id
+    ).all()
+    existing_map = {s.url: s for s in existing_sources}
+
+    institute_type = getattr(project, "institute_type", "college") or "college"
+    category_override = payload.category.strip() if payload.category and payload.category.strip() else None
+    now = datetime.datetime.utcnow()
+
+    seen_in_batch = set()
+    new_sources = []
+    added_count = 0
+    re_enabled_count = 0
+    skipped_duplicate_count = 0
+    invalid_urls = []
+
+    for raw in raw_list:
+        candidate = raw if raw.startswith(("http://", "https://")) else f"https://{raw}"
+        cleaned = clean_and_normalize_url(candidate, project.base_domain)
+        if not cleaned:
+            invalid_urls.append(raw)
+            continue
+
+        cleaned_url, source_type = cleaned
+        if cleaned_url in seen_in_batch:
+            skipped_duplicate_count += 1
+            continue
+        seen_in_batch.add(cleaned_url)
+
+        existing = existing_map.get(cleaned_url)
+        if existing:
+            if existing.is_enabled == 0:
+                existing.is_enabled = 1
+                if category_override:
+                    existing.category = category_override
+                re_enabled_count += 1
+            else:
+                skipped_duplicate_count += 1
+            continue
+
+        inferred_title, inferred_category = slug_to_title_and_category(cleaned_url, institute_type)
+        final_category = category_override or inferred_category
+
+        new_sources.append(
+            CollegeWebSourceDB(
+                id=f"src_{uuid.uuid4().hex[:8]}",
+                project_id=project_id,
+                url=cleaned_url,
+                title=inferred_title,
+                category=final_category,
+                source_type=source_type,
+                is_enabled=1,
+                content_snippet=f"Manually added: {final_category}",
+                discovered_at=now
+            )
+        )
+        added_count += 1
+
+    if new_sources:
+        db.bulk_save_objects(new_sources)
+
+    if new_sources or re_enabled_count > 0:
+        db.commit()
+
+    total_count = db.query(CollegeWebSourceDB).filter(CollegeWebSourceDB.project_id == project_id).count()
+    active_count = db.query(CollegeWebSourceDB).filter(
+        CollegeWebSourceDB.project_id == project_id,
+        CollegeWebSourceDB.is_enabled == 1
+    ).count()
+
+    if new_sources or re_enabled_count > 0:
+        project.total_urls = total_count
+        project.active_urls = active_count
+        project.updated_at = now
+        db.query(CollegeWebSearchCacheDB).filter(CollegeWebSearchCacheDB.project_id == project_id).delete()
+        db.commit()
+
+    parts = []
+    if added_count:
+        parts.append(f"{added_count} added")
+    if re_enabled_count:
+        parts.append(f"{re_enabled_count} re-enabled")
+    if skipped_duplicate_count:
+        parts.append(f"{skipped_duplicate_count} already existed")
+    if invalid_urls:
+        parts.append(f"{len(invalid_urls)} skipped (invalid or not on {project.base_domain})")
+
+    return BulkAddSourcesResponse(
+        added_count=added_count,
+        skipped_duplicate_count=skipped_duplicate_count,
+        re_enabled_count=re_enabled_count,
+        invalid_count=len(invalid_urls),
+        invalid_urls=invalid_urls[:10],
+        total_urls=total_count,
+        active_urls=active_count,
+        message=" • ".join(parts) if parts else "No URLs processed."
+    )
 
 
 @router.put("/projects/{project_id}/sources/{source_id}", response_model=CollegeSourceSchema)

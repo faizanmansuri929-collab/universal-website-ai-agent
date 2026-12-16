@@ -899,6 +899,25 @@ class CollegeSourceUpdate(BaseModel):
     category: Optional[str] = None
     is_enabled: Optional[bool] = None
 
+class CollegeSourceCreate(BaseModel):
+    url: str
+    title: Optional[str] = None
+    category: Optional[str] = None
+
+class CollegeSourcesBulkCreate(BaseModel):
+    urls: List[str]
+    category: Optional[str] = None
+
+class BulkAddSourcesResponse(BaseModel):
+    added_count: int
+    skipped_duplicate_count: int
+    re_enabled_count: int
+    invalid_count: int
+    invalid_urls: List[str] = []
+    total_urls: int
+    active_urls: int
+    message: str
+
 class RebuildSourcesResponse(BaseModel):
     project_id: str
     status: str

@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import {
   Globe, FolderPlus, Bot, Mic, FileText, Send,
-  RefreshCw, ExternalLink, AlertTriangle, Info, Search, CheckCircle2, Loader2
+  RefreshCw, ExternalLink, AlertTriangle, Info, Search, CheckCircle2, Loader2, Plus, X
 } from 'lucide-react';
 import DashboardShell from '@/components/DashboardShell';
 import NewWebsiteModal from '@/components/NewWebsiteModal';
@@ -33,6 +33,13 @@ export default function CollegeWebSearchPage() {
   const [sourceSearch, setSourceSearch] = useState('');
   const [sourceCategory, setSourceCategory] = useState('All');
   const [detailedSources, setDetailedSources] = useState<CollegeWebSource[]>([]);
+  const [showAddUrlForm, setShowAddUrlForm] = useState(false);
+  const [manualUrl, setManualUrl] = useState('');
+  const [manualTitle, setManualTitle] = useState('');
+  const [manualCategory, setManualCategory] = useState('');
+  const [isAddingUrl, setIsAddingUrl] = useState(false);
+  const [addUrlError, setAddUrlError] = useState<string | null>(null);
+  const [addUrlSuccess, setAddUrlSuccess] = useState<string | null>(null);
 
   // Default fallback project if none loaded yet
   const defaultProject: WebProject = {
@@ -235,6 +242,75 @@ export default function CollegeWebSearchPage() {
       console.warn('Rebuild failed:', e);
     }
     setIsRefreshingUrls(false);
+  };
+
+  const parsedManualUrls = manualUrl
+    .split(/[\s,]+/)
+    .map((u) => u.trim())
+    .filter(Boolean);
+
+  const handleAddManualUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (parsedManualUrls.length === 0) {
+      setAddUrlError('Please paste at least one valid page URL.');
+      return;
+    }
+
+    setIsAddingUrl(true);
+    setAddUrlError(null);
+    setAddUrlSuccess(null);
+
+    try {
+      let summaryMsg = '';
+
+      if (parsedManualUrls.length === 1 && manualTitle.trim()) {
+        const created = await api.addCollegeProjectSource(currentKey, {
+          url: parsedManualUrls[0],
+          title: manualTitle.trim(),
+          category: manualCategory.trim() || undefined,
+        });
+        summaryMsg = `Added "${created.title || created.url}" to sitemap inventory.`;
+      } else {
+        const bulkRes = await api.addCollegeProjectSourcesBulk(
+          currentKey,
+          parsedManualUrls,
+          manualCategory.trim() || undefined
+        );
+        summaryMsg = bulkRes.message;
+        if (bulkRes.added_count === 0 && bulkRes.re_enabled_count === 0 && bulkRes.invalid_count > 0) {
+          setAddUrlError(bulkRes.message);
+        }
+      }
+
+      const srcs = await api.getCollegeProjectSources(currentKey);
+      if (Array.isArray(srcs)) {
+        setDetailedSources(srcs);
+        setProjects((prev) => {
+          const cur = prev[currentKey];
+          if (!cur) return prev;
+          return {
+            ...prev,
+            [currentKey]: {
+              ...cur,
+              desc: `Dynamic assistant for ${cur.name} — live sitemap search on ${cur.domain} (${srcs.length} pages indexed).`,
+              urls: srcs.map((s) => s.url),
+            },
+          };
+        });
+      }
+
+      setManualUrl('');
+      setManualTitle('');
+      setManualCategory('');
+      if (summaryMsg) {
+        setAddUrlSuccess(summaryMsg);
+      }
+    } catch (err: any) {
+      const detail = err?.response?.data?.detail || err?.message || 'Failed to add URLs.';
+      setAddUrlError(detail);
+    } finally {
+      setIsAddingUrl(false);
+    }
   };
 
   // Filter sources
@@ -459,6 +535,18 @@ export default function CollegeWebSearchPage() {
               <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
+                  onClick={() => {
+                    setShowAddUrlForm((prev) => !prev);
+                    setAddUrlError(null);
+                    setAddUrlSuccess(null);
+                  }}
+                  className="btn btn-primary btn-sm"
+                >
+                  {showAddUrlForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                  {showAddUrlForm ? 'Close' : 'Add URL Manually'}
+                </button>
+                <button
+                  type="button"
                   onClick={handleRefreshUrls}
                   disabled={isRefreshingUrls}
                   className="btn btn-secondary btn-sm"
@@ -468,6 +556,90 @@ export default function CollegeWebSearchPage() {
                 </button>
               </div>
             </div>
+
+            {/* Manual Add Sitemap URLs Form (Single or Bulk Paste) */}
+            {showAddUrlForm && (
+              <form
+                onSubmit={handleAddManualUrl}
+                className="p-4 border-b bd bg-[var(--surface-2)] space-y-3"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-bold text-[var(--text-1)] flex items-center gap-2">
+                      Add Page URLs Manually to {project.domain}
+                      {parsedManualUrls.length > 0 && (
+                        <span className="badge badge-emerald text-[10px]">
+                          {parsedManualUrls.length} URL{parsedManualUrls.length === 1 ? '' : 's'} detected
+                        </span>
+                      )}
+                    </h4>
+                    <p className="text-[11px] t3">
+                      Paste one or multiple URLs from <span className="font-mono">{project.domain}</span> (one per line, or comma/space separated). Titles &amp; categories are auto-detected.
+                    </p>
+                  </div>
+                </div>
+
+                <textarea
+                  rows={4}
+                  value={manualUrl}
+                  onChange={(e) => setManualUrl(e.target.value)}
+                  placeholder={`https://${project.domain}/admissions\nhttps://${project.domain}/courses\nhttps://${project.domain}/contact-us`}
+                  className="input !py-2 !text-xs w-full font-mono resize-y"
+                  required
+                />
+
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+                  {parsedManualUrls.length <= 1 && (
+                    <div className="sm:col-span-5">
+                      <input
+                        type="text"
+                        value={manualTitle}
+                        onChange={(e) => setManualTitle(e.target.value)}
+                        placeholder="Title (optional, single URL only)"
+                        className="input !py-1.5 !text-xs w-full"
+                      />
+                    </div>
+                  )}
+                  <div className={parsedManualUrls.length <= 1 ? 'sm:col-span-4' : 'sm:col-span-8'}>
+                    <input
+                      type="text"
+                      value={manualCategory}
+                      onChange={(e) => setManualCategory(e.target.value)}
+                      placeholder="Category override (optional, e.g. Admissions)"
+                      className="input !py-1.5 !text-xs w-full"
+                    />
+                  </div>
+                  <div className={`${parsedManualUrls.length <= 1 ? 'sm:col-span-3' : 'sm:col-span-4'} flex justify-end`}>
+                    <button
+                      type="submit"
+                      disabled={isAddingUrl || parsedManualUrls.length === 0}
+                      className="btn btn-primary btn-sm w-full justify-center"
+                    >
+                      {isAddingUrl ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                      {isAddingUrl
+                        ? 'Adding…'
+                        : parsedManualUrls.length > 1
+                        ? `Add All ${parsedManualUrls.length} URLs`
+                        : 'Add URL'}
+                    </button>
+                  </div>
+                </div>
+
+                {addUrlError && (
+                  <div className="text-xs text-red-600 dark:text-red-400 flex items-center gap-1.5 font-medium">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{addUrlError}</span>
+                  </div>
+                )}
+
+                {addUrlSuccess && (
+                  <div className="text-xs text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5 font-medium">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>{addUrlSuccess}</span>
+                  </div>
+                )}
+              </form>
+            )}
 
             {/* Filter & Search Bar */}
             <div className="px-4 py-2.5 border-b bd bg-[var(--surface)] flex flex-col sm:flex-row gap-2 items-center justify-between">

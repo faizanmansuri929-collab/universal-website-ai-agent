@@ -552,6 +552,26 @@ export const api = {
     return res.data;
   },
 
+  addCollegeProjectSource: async (
+    projectId: string,
+    data: { url: string; title?: string; category?: string }
+  ): Promise<CollegeWebSource> => {
+    const res = await axios.post(`${API_BASE}/web-search/projects/${projectId}/sources`, data);
+    return res.data;
+  },
+
+  addCollegeProjectSourcesBulk: async (
+    projectId: string,
+    urls: string[],
+    category?: string
+  ): Promise<BulkAddSourcesResult> => {
+    const res = await axios.post(`${API_BASE}/web-search/projects/${projectId}/sources/bulk`, {
+      urls,
+      category: category || undefined,
+    });
+    return res.data;
+  },
+
   updateCollegeProjectSource: async (
     projectId: string,
     sourceId: string,
@@ -839,6 +859,17 @@ export interface RebuildSourcesResult {
   added_count: number;
   removed_count: number;
   active_urls: number;
+}
+
+export interface BulkAddSourcesResult {
+  added_count: number;
+  skipped_duplicate_count: number;
+  re_enabled_count: number;
+  invalid_count: number;
+  invalid_urls: string[];
+  total_urls: number;
+  active_urls: number;
+  message: string;
 }
 
 export interface CollegeChatResponse {
