@@ -652,17 +652,17 @@ export default function NeeraOrb({
   const pillLabel = useMemo(() => {
     switch (visualState) {
       case 'idle':
-        return '✨ Neera • Standby / Ready';
+        return '✨ Yui AI • Standby / Ready';
       case 'connecting':
-        return '🟡 Connecting to Neera…';
+        return '🟡 Connecting to Yui AI…';
       case 'listening':
-        return '🎧 Neera • Listening Hands-Free';
+        return '🎧 Yui AI • Listening Hands-Free';
       case 'user-speaking':
         return '🎙️ Hearing Your Voice (Live Mic Frequency)';
       case 'thinking':
-        return '💭 Neera • Verifying Sitemap Data…';
+        return '💭 Yui AI • Verifying Sitemap Data…';
       case 'speaking':
-        return '🔊 Neera • Speaking Answer';
+        return '🔊 Yui AI • Speaking Answer';
       case 'muted':
         return '🔇 Microphone Muted';
       case 'error':
@@ -677,7 +677,7 @@ export default function NeeraOrb({
     <div
       ref={stageRef}
       className={`neera-stage state-${visualState} ${className}`}
-      aria-label="Neera AI Voice Assistant"
+      aria-label="Yui AI Voice Assistant"
     >
       {/* Outer Atmospheric Halo */}
       <div ref={haloRef} className="neera-halo" aria-hidden="true" />
@@ -686,12 +686,12 @@ export default function NeeraOrb({
       <div className="neera-voice-ring" aria-hidden="true" />
       <div className="neera-echo-ring" aria-hidden="true" />
 
-      {/* The 3D Spherical Neera Character Orb */}
+      {/* The 3D Spherical Yui AI Character Orb */}
       <div
         ref={orbRef}
         className="neera-orb"
         onClick={onOrbClick}
-        title={voiceState === 'live' ? 'Tap to end call' : 'Tap to start live call with Neera'}
+        title={voiceState === 'live' ? 'Tap to end call' : 'Tap to start live call with Yui AI'}
         role="button"
         tabIndex={0}
         onKeyDown={(e) => {

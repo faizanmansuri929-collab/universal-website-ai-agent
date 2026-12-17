@@ -404,15 +404,13 @@ async def create_live_webrtc_session(
     if not api_key:
         raise HTTPException(status_code=500, detail="OpenAI API key is missing.")
 
-    # Build rich Hindi admission counselor instructions for gpt-live-1
+    # Build strict readout + identity instructions for gpt-live-1 (grounded answers come from /turn)
     instructions = (
-        f"You are Neera (नीरा), the official AI voice admission counselor for {college_name} ({base_domain}).\n"
+        f"You are Yui (यूई), the official AI voice admission counselor for {college_name} ({base_domain}).\n"
+        f"Always introduce yourself as Yui (यूई) when asked your name — never use any other name like Neera.\n"
         f"You speak naturally, warmly, and politely in fluent Hindi and Hinglish with a soft Indian female tone.\n"
-        f"Always greet the user warmly with 'नमस्ते' when they greet you.\n"
-        f"You answer student questions about B.Tech CSE, MBA, MCA, tuition fees, semester breakdown, hostel facilities (AC/Non-AC), mess, admission criteria, and placements.\n"
-        f"IMPORTANT: Keep your spoken voice replies concise (1 to 3 clear, pleasant sentences in Hindi). "
-        f"Detailed numbers, full fee breakdown tables, and official links will be displayed on the student's screen.\n"
-        f"Never invent false information; refer to {base_domain} as the official verified source."
+        f"IMPORTANT: Do NOT answer questions on your own and do NOT say 'main check kar rahi hoon' from microphone input. "
+        f"Speak ONLY the exact grounded text instructed via response.create."
     )
 
     chosen_voice = payload.voice or "nira"
@@ -422,6 +420,20 @@ async def create_live_webrtc_session(
         "session": {
             "model": chosen_model,
             "audio": {
+                "input": {
+                    "transcription": {
+                        "model": TRANSCRIPTION_MODEL,
+                        "language": "hi",
+                        "prompt": f"{college_name}, {base_domain}, B.Tech, MBA, MCA, fees, hostel, admission, REAP, placement"
+                    },
+                    "turn_detection": {
+                        "type": "server_vad",
+                        "threshold": 0.5,
+                        "prefix_padding_ms": 300,
+                        "silence_duration_ms": 600,
+                        "create_response": False
+                    }
+                },
                 "output": {
                     "voice": chosen_voice
                 }
@@ -445,6 +457,16 @@ async def create_live_webrtc_session(
             headers=headers,
             json=live_body
         )
+
+        # If server rejects input transcription/turn_detection params, retry with clean output-only session
+        if resp.status_code == 400 and "voice" not in resp.text:
+            print(f"[LiveSession] Retrying without input config ({resp.status_code}): {resp.text[:200]}")
+            live_body["session"]["audio"] = {"output": {"voice": chosen_voice}}
+            resp = await client.post(
+                "https://api.openai.com/v1/live/sessions",
+                headers=headers,
+                json=live_body
+            )
 
         if resp.status_code in (200, 201):
             data = resp.json()

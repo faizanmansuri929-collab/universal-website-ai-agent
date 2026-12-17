@@ -5,8 +5,8 @@
 .neera-stage {
   position: relative;
   width: 100%;
-  max-width: 440px;
-  min-height: 290px;
+  max-width: 400px;
+  min-height: 250px;
   margin: 0 auto;
   display: grid;
   place-items: center;
@@ -17,8 +17,8 @@
 
 @media (min-width: 640px) {
   .neera-stage {
-    min-height: 320px;
-    max-width: 480px;
+    min-height: 270px;
+    max-width: 420px;
   }
 }
 
@@ -171,8 +171,8 @@
 .neera-orb {
   --voice: 0;
   position: relative;
-  width: clamp(190px, 32vw, 250px);
-  height: clamp(190px, 32vw, 250px);
+  width: clamp(165px, 22vw, 215px);
+  height: clamp(165px, 22vw, 215px);
   border-radius: 50%;
   overflow: hidden;
   background:
